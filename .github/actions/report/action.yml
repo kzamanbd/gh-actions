@@ -1,0 +1,61 @@
+name: Report result
+description: >-
+  Sets a job's commit status in the private repository. When the job failed, its
+  log goes there too, as a comment on the commit: this repository's logs are public.
+
+inputs:
+  repo:
+    description: The private repository, owner/name.
+    required: true
+  sha:
+    description: The commit to report on.
+    required: true
+  context:
+    description: The status name.
+    required: true
+  result:
+    description: The job's status, success, failure or cancelled.
+    required: true
+  token:
+    description: Writes the commit's status and comments.
+    required: true
+  log:
+    description: The file the job's steps wrote to.
+    default: /tmp/ci.log
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ inputs.repo }}
+        SHA: ${{ inputs.sha }}
+        CONTEXT: ${{ inputs.context }}
+        RESULT: ${{ inputs.result }}
+        LOG: ${{ inputs.log }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        case "$RESULT" in
+          success) state=success; description="Passed" ;;
+          cancelled) state=error; description="Cancelled" ;;
+          *) state=failure; description="Failed: the log is in a comment on the commit" ;;
+        esac
+
+        if [ "$state" = failure ] && [ -s "$LOG" ]; then
+          comment=$(mktemp)
+          {
+            echo "**$CONTEXT** failed ([run]($RUN_URL)). The end of its log:"
+            echo
+            echo '~~~~~~text'
+            # Without colour codes, and short enough for a comment (65,536 characters).
+            sed 's/\x1b\[[0-9;]*[A-Za-z]//g' "$LOG" | tail -n 400 | tail -c 50000 | iconv -c -t UTF-8
+            echo
+            echo '~~~~~~'
+          } > "$comment"
+          gh api "repos/$REPO/commits/$SHA/comments" --silent -F body=@"$comment" ||
+            description="Failed: its log could not be posted"
+        fi
+
+        gh api "repos/$REPO/statuses/$SHA" --silent \
+          -f state="$state" -f context="$CONTEXT" -f description="$description" -f target_url="$RUN_URL"
