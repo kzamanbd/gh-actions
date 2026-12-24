@@ -2,6 +2,8 @@ name: Composly
 run-name: "Composly: ${{ inputs.target }}"
 
 # Started by composly's own workflow on every push and pull request, or by hand.
+# Never add a pull_request trigger: this repository is public, and it would let
+# anyone start a run.
 on:
   workflow_dispatch:
     inputs:

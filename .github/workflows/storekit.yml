@@ -2,6 +2,8 @@ name: StoreKit
 run-name: "StoreKit: ${{ inputs.target }}"
 
 # Started by storekit's own workflow on every push and pull request, or by hand.
+# Never add a pull_request trigger: this repository is public, and it would let
+# anyone start a run.
 on:
   workflow_dispatch:
     inputs:
