@@ -9,14 +9,14 @@ Runs the test suites of two private repositories.
 
 ## How it works
 
-1. A push or pull request in the private repository starts its small `ci.yml`, which starts the workflow here with a **target**: a pull request number, a branch or a commit.
-2. The workflow finds the commit, marks its statuses as pending, checks the code out and runs the full suite. A pull request is tested merged with its base branch.
+1. A push or pull request in the private repository starts its small `ci.yml`, which starts the workflow here with a **target**: the branch name (a commit works too).
+2. The workflow finds the commit, marks its statuses as pending, checks the code out and runs the full suite. A branch with an open pull request is tested merged with its base branch.
 3. Each job sets its status on the commit, so the result shows on the pull request.
 
 To run one by hand: **Actions → Composly or StoreKit → Run workflow**, or
 
 ```bash
-gh workflow run composly.yml -R kzamanbd/gh-actions -f target=80
+gh workflow run composly.yml -R kzamanbd/gh-actions -f target=develop
 ```
 
 ## Everything here is public

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Pull request number, branch or commit
+        description: Branch name or commit
         required: true
         default: develop
 

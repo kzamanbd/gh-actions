@@ -6,7 +6,7 @@ inputs:
     description: The private repository, owner/name.
     required: true
   target:
-    description: A pull request number, a branch or a commit.
+    description: A branch or a commit.
     required: true
   contexts:
     description: The status names this run reports, one per line.
@@ -17,7 +17,7 @@ inputs:
 
 outputs:
   ref:
-    description: The commit to check out. For a pull request, its merge with the base branch.
+    description: The commit to check out. For a branch with an open pull request, its merge with the base branch.
     value: ${{ steps.resolve.outputs.ref }}
   sha:
     description: The commit the statuses belong to.
@@ -40,7 +40,7 @@ runs:
           exit 1
         fi
         if [[ ! "$TARGET" =~ ^[A-Za-z0-9._/-]+$ || "$TARGET" == *..* ]]; then
-          echo "::error::Not a pull request number, a branch or a commit."
+          echo "::error::Not a branch or a commit."
           exit 1
         fi
 
@@ -52,10 +52,12 @@ runs:
           done <<< "$CONTEXTS"
         }
 
-        if [[ "$TARGET" =~ ^[0-9]+$ ]]; then
+        number=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%/*}:$TARGET" -q '.[0].number // empty')
+
+        if [ -n "$number" ]; then
           # GitHub works out whether a pull request merges in the background.
           for _ in {1..10}; do
-            read -r sha mergeable ref < <(gh api "repos/$REPO/pulls/$TARGET" \
+            read -r sha mergeable ref < <(gh api "repos/$REPO/pulls/$number" \
               -q '"\(.head.sha) \(.mergeable) \(.merge_commit_sha)"')
             [ "$mergeable" = null ] || break
             sleep 3
