@@ -1,0 +1,140 @@
+name: Composly
+run-name: "Composly: ${{ inputs.target }}"
+
+# Started by composly's own workflow on every push and pull request, or by hand.
+# Never add a pull_request trigger: this repository is public, and it would let
+# anyone start a run.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Branch name or commit
+        required: true
+        default: develop
+
+# A newer push to the same branch or pull request replaces the running one.
+concurrency:
+  group: composly-${{ inputs.target }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  REPO: kzamanbd/composly
+
+# This repository's logs are public and the code is not: every step writes to a
+# file, which the report action posts to the private repository on failure.
+# GITHUB_ACTIONS is unset because test runners then write public annotations.
+defaults:
+  run:
+    shell: bash -c "env -u GITHUB_ACTIONS -u GITHUB_STEP_SUMMARY bash -eo pipefail {0} >> /tmp/ci.log 2>&1"
+
+jobs:
+  resolve:
+    name: Resolve target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.target.outputs.ref }}
+      sha: ${{ steps.target.outputs.sha }}
+    steps:
+      - id: target
+        uses: kzamanbd/gh-actions/.github/actions/resolve@main
+        with:
+          repo: ${{ env.REPO }}
+          target: ${{ inputs.target }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}
+          contexts: |
+            Lint, build & tests
+            End-to-end tests
+
+  verify:
+    name: Lint, build & tests
+    needs: resolve
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.REPO }}
+          ref: ${{ needs.resolve.outputs.ref }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      # Only the pnpm store is cached. Turbo's cache holds built private code,
+      # and a pull request from a fork can read this repository's caches.
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Format, build, lint & test
+        run: pnpm turbo run format:check build lint test --output-logs=new-only
+
+      - name: Validate themes
+        run: node apps/web/scripts/build-theme-catalog.mjs
+
+      - name: Report
+        if: always()
+        uses: kzamanbd/gh-actions/.github/actions/report@main
+        with:
+          repo: ${{ env.REPO }}
+          sha: ${{ needs.resolve.outputs.sha }}
+          context: Lint, build & tests
+          result: ${{ job.status }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}
+
+  e2e:
+    name: End-to-end tests
+    needs: resolve
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.REPO }}
+          ref: ${{ needs.resolve.outputs.ref }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # The app imports both libraries' dist.
+      - name: Build the libraries
+        run: pnpm turbo run build --filter=web^... --output-logs=new-only
+
+      - name: Install Chromium
+        run: pnpm --filter web exec playwright install --with-deps --only-shell chromium
+
+      # Its report is not uploaded: this repository's artifacts are public.
+      - name: Run end-to-end tests
+        run: pnpm --filter web test:e2e
+
+      - name: Report
+        if: always()
+        uses: kzamanbd/gh-actions/.github/actions/report@main
+        with:
+          repo: ${{ env.REPO }}
+          sha: ${{ needs.resolve.outputs.sha }}
+          context: End-to-end tests
+          result: ${{ job.status }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}

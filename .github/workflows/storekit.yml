@@ -1,0 +1,208 @@
+name: StoreKit
+run-name: "StoreKit: ${{ inputs.target }}"
+
+# Started by storekit's own workflow on every push and pull request, or by hand.
+# Never add a pull_request trigger: this repository is public, and it would let
+# anyone start a run.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Branch name or commit
+        required: true
+        default: develop
+
+# A newer push to the same branch or pull request replaces the running one.
+concurrency:
+  group: storekit-${{ inputs.target }}
+  cancel-in-progress: true
+
+permissions: {}
+
+env:
+  REPO: kzamanbd/storekit
+
+# This repository's logs are public and the code is not: every step writes to a
+# file, which the report action posts to the private repository on failure.
+# GITHUB_ACTIONS is unset because test runners then write public annotations.
+defaults:
+  run:
+    shell: bash -c "env -u GITHUB_ACTIONS -u GITHUB_STEP_SUMMARY bash -eo pipefail {0} >> /tmp/ci.log 2>&1"
+
+jobs:
+  resolve:
+    name: Resolve target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ref: ${{ steps.target.outputs.ref }}
+      sha: ${{ steps.target.outputs.sha }}
+    steps:
+      - id: target
+        uses: kzamanbd/gh-actions/.github/actions/resolve@main
+        with:
+          repo: ${{ env.REPO }}
+          target: ${{ inputs.target }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}
+          contexts: |
+            Lint + Format
+            Unit + Feature
+            Browser (Playwright)
+
+  quality:
+    name: Lint + Format
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.REPO }}
+          ref: ${{ needs.resolve.outputs.ref }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+          tools: composer:v2
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-
+
+      - name: Install dependencies
+        run: |
+          composer install --no-interaction --prefer-dist --no-scripts
+          pnpm install --frozen-lockfile
+
+      - name: Pint
+        run: vendor/bin/pint --test
+
+      - name: PHPStan
+        run: vendor/bin/phpstan analyse --memory-limit=2G --no-progress
+
+      - name: Prettier
+        run: pnpm run format:check
+
+      - name: ESLint
+        run: pnpm run lint:check
+
+      # Wayfinder reads model key types from the schema, so migrate before generating.
+      - name: Generate route types
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          touch database/database.sqlite
+          php artisan migrate --force
+          php artisan wayfinder:generate --with-form --skip-actions
+
+      - name: TypeScript
+        run: pnpm run types:check
+
+      - name: Report
+        if: always()
+        uses: kzamanbd/gh-actions/.github/actions/report@main
+        with:
+          repo: ${{ env.REPO }}
+          sha: ${{ needs.resolve.outputs.sha }}
+          context: Lint + Format
+          result: ${{ job.status }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}
+
+  tests:
+    name: ${{ matrix.name }}
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Unit + Feature
+            suites: Unit,Feature,Integrations
+          - name: Browser (Playwright)
+            suites: Browser
+            browser: true
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.REPO }}
+          ref: ${{ needs.resolve.outputs.ref }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          coverage: none
+          tools: composer:v2
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-
+
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          composer install --no-interaction --prefer-dist --optimize-autoloader
+
+      - name: Install Playwright Chromium
+        if: matrix.browser
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Build assets
+        run: pnpm run build
+
+      - name: Prepare environment
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+
+      - name: Run tests
+        env:
+          SUITES: ${{ matrix.suites }}
+        run: ./vendor/bin/pest --compact --testsuite="$SUITES"
+
+      - name: Report
+        if: always()
+        uses: kzamanbd/gh-actions/.github/actions/report@main
+        with:
+          repo: ${{ env.REPO }}
+          sha: ${{ needs.resolve.outputs.sha }}
+          context: ${{ matrix.name }}
+          result: ${{ job.status }}
+          token: ${{ secrets.PRIVATE_REPOS_TOKEN }}

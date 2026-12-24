@@ -1,0 +1,80 @@
+name: Resolve target
+description: Finds the commit to test in a private repository and marks its checks as pending.
+
+inputs:
+  repo:
+    description: The private repository, owner/name.
+    required: true
+  target:
+    description: A branch or a commit.
+    required: true
+  contexts:
+    description: The status names this run reports, one per line.
+    required: true
+  token:
+    description: Reads the repository and writes its commit statuses.
+    required: true
+
+outputs:
+  ref:
+    description: The commit to check out. For a branch with an open pull request, its merge with the base branch.
+    value: ${{ steps.resolve.outputs.ref }}
+  sha:
+    description: The commit the statuses belong to.
+    value: ${{ steps.resolve.outputs.sha }}
+
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REPO: ${{ inputs.repo }}
+        TARGET: ${{ inputs.target }}
+        CONTEXTS: ${{ inputs.contexts }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        if [ -z "$GH_TOKEN" ]; then
+          echo "::error::The PRIVATE_REPOS_TOKEN secret is not set."
+          exit 1
+        fi
+        if [[ ! "$TARGET" =~ ^[A-Za-z0-9._/-]+$ || "$TARGET" == *..* ]]; then
+          echo "::error::Not a branch or a commit."
+          exit 1
+        fi
+
+        report() {
+          while IFS= read -r context; do
+            [ -n "$context" ] || continue
+            gh api "repos/$REPO/statuses/$sha" --silent \
+              -f state="$1" -f context="$context" -f description="$2" -f target_url="$RUN_URL"
+          done <<< "$CONTEXTS"
+        }
+
+        number=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%/*}:$TARGET" -q '.[0].number // empty')
+
+        if [ -n "$number" ]; then
+          # GitHub works out whether a pull request merges in the background.
+          for _ in {1..10}; do
+            read -r sha mergeable ref < <(gh api "repos/$REPO/pulls/$number" \
+              -q '"\(.head.sha) \(.mergeable) \(.merge_commit_sha)"')
+            [ "$mergeable" = null ] || break
+            sleep 3
+          done
+          if [ "$mergeable" != true ]; then
+            report failure "Does not merge with the base branch"
+            echo "::error::The pull request does not merge with its base branch."
+            exit 1
+          fi
+        else
+          sha=$(gh api "repos/$REPO/commits/$TARGET" -q .sha)
+          ref=$sha
+        fi
+
+        [[ "$sha" =~ ^[0-9a-f]{40}$ && "$ref" =~ ^[0-9a-f]{40}$ ]]
+        report pending "Running"
+        {
+          echo "ref=$ref"
+          echo "sha=$sha"
+        } >> "$GITHUB_OUTPUT"
