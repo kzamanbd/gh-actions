@@ -122,8 +122,17 @@ jobs:
       - name: Build the libraries
         run: pnpm turbo run build --filter=web^... --output-logs=new-only
 
+      # Without --with-deps: the runner image ships Chrome, so the libraries
+      # Chromium needs are there, and apt is slow. Normally seconds; a download
+      # that hangs is stopped and tried again.
       - name: Install Chromium
-        run: pnpm --filter web exec playwright install --with-deps --only-shell chromium
+        timeout-minutes: 4
+        run: |
+          for attempt in 1 2 3; do
+            timeout 60 pnpm --filter web exec playwright install --only-shell chromium && exit 0
+            echo "Attempt $attempt failed or took over 60 seconds"
+          done
+          exit 1
 
       # Its report is not uploaded: this repository's artifacts are public.
       - name: Run end-to-end tests
