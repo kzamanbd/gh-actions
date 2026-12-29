@@ -180,9 +180,18 @@ jobs:
           pnpm install --frozen-lockfile
           composer install --no-interaction --prefer-dist --optimize-autoloader
 
+      # Without --with-deps: the runner image ships Chrome, so the libraries
+      # Chromium needs are there, and apt is slow. Normally seconds; a download
+      # that hangs is stopped and tried again.
       - name: Install Playwright Chromium
         if: matrix.browser
-        run: pnpm exec playwright install --with-deps chromium
+        timeout-minutes: 4
+        run: |
+          for attempt in 1 2 3; do
+            timeout 60 pnpm exec playwright install chromium && exit 0
+            echo "Attempt $attempt failed or took over 60 seconds"
+          done
+          exit 1
 
       - name: Build assets
         run: pnpm run build
